@@ -1,124 +1,131 @@
 const express = require('express');
-const mongoose = require('mongoose');
 const cors = require('cors');
-const jwt = require('jsonwebtoken');
-require('dotenv').config();
+const fs = require('fs');
+const path = require('path');
 
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '5mb' }));
 
-const ADMIN_EMAIL = process.env.ADMIN_EMAIL;
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
-const JWT_SECRET = process.env.JWT_SECRET || 'trinexo_fallback_secret_2026';
+const DATA_FILE = path.join(__dirname, 'store-data.json');
 
-mongoose.connect(process.env.MONGO_URI)
-  .then(() => console.log('✅ MongoDB Connected'))
-  .catch(err => console.error('❌ MongoDB Error:', err));
-
-const SettingsSchema = new mongoose.Schema({
-  storeName: { type: String, default: 'TriNexo' },
-  logoUrl: { type: String, default: '' },
-  offerBandColor: { type: String, default: '#111111' },
-  accentColor: { type: String, default: '#ff0033' },
-  offerText: { type: String, default: '🚚 All India Free Delivery • 🔥 Flat 20% OFF on First Order' },
-  supportEmail: { type: String, default: 'Customersupport.trinexo@gmail.com' },
-  whatsappNumber: { type: String, default: '910000000000' },
-  whatsappIconUrl: { type: String, default: '' },
-  aiIconUrl: { type: String, default: '' },
-  showWhatsapp: { type: Boolean, default: true },
-  showAI: { type: Boolean, default: true },
-  heroSlides: { type: Array, default: [
-    { tag: 'New Arrivals', title: 'Upgrade Your Lifestyle', desc: 'Discover trending products at unbeatable prices.', btnText: 'Shop Now', imageUrl: '' },
-    { tag: 'Mega Sale', title: 'Flat 50% Off Today', desc: 'Limited time offers on our best-selling items.', btnText: 'Grab Deals', imageUrl: '' },
-    { tag: 'Fast Shipping', title: 'Free Delivery Nationwide', desc: 'Cash on Delivery & Easy 7-Day Returns available.', btnText: 'Explore More', imageUrl: '' }
-  ] }
-}, { timestamps: true });
-
-const Settings = mongoose.model('Settings', SettingsSchema);
-
-const ProductSchema = new mongoose.Schema({
-  name: { type: String, required: true },
-  price: { type: Number, required: true },
-  oldPrice: { type: Number, required: true },
-  img: { type: String, default: '📦' },
-  category: { type: String, default: 'Gadgets' }
-}, { timestamps: true });
-
-const Product = mongoose.model('Product', ProductSchema);
-
-function verifyAdmin(req, res, next) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Unauthorized' });
-  }
-  const token = authHeader.split(' ')[1];
-  try {
-    const decoded = jwt.verify(token, JWT_SECRET);
-    if (decoded.email !== ADMIN_EMAIL || decoded.password !== ADMIN_PASSWORD) {
-      return res.status(401).json({ error: 'Unauthorized' });
+// Default Shopify-like Store Data
+const defaultData = {
+  admin: { username: "admin", password: "trinexo@2026" },
+  theme: {
+    primaryColor: "#111111",
+    accentColor: "#ff5722",
+    bgColor: "#f8f9fa",
+    textColor: "#111111",
+    offerBandText: "All India Free Delivery • Flat 20% OFF on First Order • 7-Day Easy Returns"
+  },
+  header: {
+    brandName: "TriNexo",
+    logoUrl: "",
+    searchPlaceholder: "Search products in TriNexo..."
+  },
+  heroSlides: [
+    {
+      badge: "NEW ARRIVALS",
+      title: "Upgrade Your Lifestyle",
+      subtitle: "Discover trending products at unbeatable prices.",
+      btnText: "Shop Now",
+      bgColor: "#18181b",
+      imageUrl: ""
+    },
+    {
+      badge: "MEGA SALE",
+      title: "Smart Tech Essentials",
+      subtitle: "Flat 40% off on audio & wearables this week.",
+      btnText: "Explore Tech",
+      bgColor: "#1e293b",
+      imageUrl: ""
+    },
+    {
+      badge: "HOME LIVING",
+      title: "Modern Kitchen Gadgets",
+      subtitle: "Make your daily routine effortless and smart.",
+      btnText: "View Collection",
+      bgColor: "#3f3f46",
+      imageUrl: ""
     }
-  } catch (error) {
-    return res.status(401).json({ error: 'Unauthorized' });
+  ],
+  categories: [
+    { name: "Gadgets", icon: "⚡" },
+    { name: "Home", icon: "🏠" },
+    { name: "Kitchen", icon: "🍳" },
+    { name: "Audio", icon: "🎧" },
+    { name: "Watches", icon: "⌚" }
+  ],
+  products: [
+    { id: 1, title: "Wireless Bass Earbuds Pro", price: 1199, oldPrice: 1999, discount: "-40%", image: "https://via.placeholder.com/300x300?text=Earbuds", category: "Audio" },
+    { id: 2, title: "Smart Fitness Watch X2", price: 1599, oldPrice: 2499, discount: "-35%", image: "https://via.placeholder.com/300x300?text=Watch", category: "Watches" },
+    { id: 3, title: "Mini Electric Kettle 1.2L", price: 899, oldPrice: 1199, discount: "-25%", image: "https://via.placeholder.com/300x300?text=Kettle", category: "Kitchen" },
+    { id: 4, title: "Smart LED Night Lamp", price: 499, oldPrice: 999, discount: "-50%", image: "https://via.placeholder.com/300x300?text=Lamp", category: "Home" }
+  ],
+  footer: {
+    about: "Your one-stop destination for trending gadgets, home essentials, and lifestyle products at unbeatable prices.",
+    email: "customersupport.trinexo@gmail.com",
+    copyright: "© 2026 TriNexo. All rights reserved."
+  },
+  support: {
+    whatsappNumber: "919999999999",
+    whatsappIcon: "💬",
+    aiIcon: "✨"
   }
-  next();
+};
+
+function readData() {
+  if (!fs.existsSync(DATA_FILE)) {
+    fs.writeFileSync(DATA_FILE, JSON.stringify(defaultData, null, 2));
+  }
+  return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
 }
 
+function writeData(data) {
+  fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
+}
+
+// Public API for Frontend
+app.get('/api/store', (req, res) => {
+  const data = readData();
+  const publicData = { ...data };
+  delete publicData.admin; // Password hide rakhein
+  res.json(publicData);
+});
+
+// Admin Login
 app.post('/api/admin/login', (req, res) => {
-  const { email, password } = req.body;
-  if (email === ADMIN_EMAIL && password === ADMIN_PASSWORD) {
-    const token = jwt.sign({ email, password }, JWT_SECRET, { expiresIn: '1h' });
-    return res.json({ token });
+  const { username, password } = req.body;
+  const data = readData();
+  if (username === data.admin.username && password === data.admin.password) {
+    return res.json({ success: true, token: "trinexo-admin-ok" });
   }
-  return res.status(401).json({ error: 'Invalid admin credentials' });
+  res.status(401).json({ success: false, message: "Invalid credentials" });
 });
 
-app.get('/api/settings', async (req, res) => {
-  try {
-    let settings = await Settings.findOne();
-    if (!settings) settings = await Settings.create({});
-    res.json(settings);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+// Update Store Settings from Admin
+app.post('/api/admin/update', (req, res) => {
+  const { token, updates } = req.body;
+  if (token !== "trinexo-admin-ok") {
+    return res.status(403).json({ success: false, message: "Unauthorized" });
   }
+  const current = readData();
+  const updated = { ...current, ...updates };
+  writeData(updated);
+  res.json({ success: true, message: "Store updated live!" });
 });
 
-app.put('/api/settings', verifyAdmin, async (req, res) => {
-  try {
-    const settings = await Settings.findOneAndUpdate({}, req.body, { new: true, upsert: true });
-    res.json(settings);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
+// Update Admin Credentials
+app.post('/api/admin/security', (req, res) => {
+  const { token, username, password } = req.body;
+  if (token !== "trinexo-admin-ok") return res.status(403).json({ success: false });
+  const data = readData();
+  data.admin.username = username || data.admin.username;
+  data.admin.password = password || data.admin.password;
+  writeData(data);
+  res.json({ success: true });
 });
 
-app.get('/api/products', async (req, res) => {
-  try {
-    const products = await Product.find().sort({ createdAt: -1 });
-    res.json(products);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/products', verifyAdmin, async (req, res) => {
-  try {
-    const product = await Product.create(req.body);
-    res.json(product);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.delete('/api/products/:id', verifyAdmin, async (req, res) => {
-  try {
-    await Product.findByIdAndDelete(req.params.id);
-    res.json({ message: 'Deleted' });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.listen(process.env.PORT || 5000, () => {
-  console.log(`🚀 Server running on port ${process.env.PORT || 5000}`);
-});
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log(`TriNexo Backend running on port ${PORT}`));
