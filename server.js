@@ -1,131 +1,208 @@
 const express = require('express');
-const cors = require('cors');
 const fs = require('fs');
 const path = require('path');
+const cors = require('cors');
+const multer = require('multer');
 
 const app = express();
+const PORT = process.env.PORT || 3000;
+
 app.use(cors());
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
-const DATA_FILE = path.join(__dirname, 'store-data.json');
+const DATA_DIR = path.join(__dirname, 'data');
+const UPLOADS_DIR = path.join(__dirname, 'uploads');
+const DB_FILE = path.join(DATA_DIR, 'store.json');
 
-// Default Shopify-like Store Data
-const defaultData = {
-  admin: { username: "admin", password: "trinexo@2026" },
-  theme: {
-    primaryColor: "#111111",
-    accentColor: "#ff5722",
-    bgColor: "#f8f9fa",
-    textColor: "#111111",
-    offerBandText: "All India Free Delivery • Flat 20% OFF on First Order • 7-Day Easy Returns"
+// Auto-create required folders
+[DATA_DIR, UPLOADS_DIR].forEach(dir => {
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+});
+
+// Serve static frontend and uploaded media
+app.use(express.static(path.join(__dirname, 'public')));
+app.use('/uploads', express.static(UPLOADS_DIR));
+
+// Multer setup for Image & Video uploads
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, UPLOADS_DIR),
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    cb(null, `${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`);
+  }
+});
+const upload = multer({
+  storage,
+  limits: { fileSize: 50 * 1024 * 1024 } // 50MB max for videos/images
+});
+
+// Default Store Schema (Zero-Code Structure)
+const defaultStore = {
+  admin: {
+    password: process.env.ADMIN_PASSWORD || 'admin123' // Apna purana password env me ya yahan set karein
   },
-  header: {
-    brandName: "TriNexo",
-    logoUrl: "",
-    searchPlaceholder: "Search products in TriNexo..."
-  },
-  heroSlides: [
-    {
-      badge: "NEW ARRIVALS",
-      title: "Upgrade Your Lifestyle",
-      subtitle: "Discover trending products at unbeatable prices.",
-      btnText: "Shop Now",
-      bgColor: "#18181b",
-      imageUrl: ""
-    },
-    {
-      badge: "MEGA SALE",
-      title: "Smart Tech Essentials",
-      subtitle: "Flat 40% off on audio & wearables this week.",
-      btnText: "Explore Tech",
-      bgColor: "#1e293b",
-      imageUrl: ""
-    },
-    {
-      badge: "HOME LIVING",
-      title: "Modern Kitchen Gadgets",
-      subtitle: "Make your daily routine effortless and smart.",
-      btnText: "View Collection",
-      bgColor: "#3f3f46",
-      imageUrl: ""
+  settings: {
+    storeName: 'TriNexo',
+    storeNameColor: '#111827',
+    storeNameFont: 'Inter, sans-serif',
+    logoUrl: '',
+    whatsappIconUrl: '',
+    whatsappNumber: '',
+    aiIconUrl: '',
+    searchBarPlaceholder: 'Search products in TriNexo...',
+    searchBarEnabled: true,
+    colors: {
+      background: '#ffffff',
+      surface: '#f9fafb',
+      text: '#111827',
+      primary: '#111827',
+      accent: '#2563eb'
     }
-  ],
-  categories: [
-    { name: "Gadgets", icon: "⚡" },
-    { name: "Home", icon: "🏠" },
-    { name: "Kitchen", icon: "🍳" },
-    { name: "Audio", icon: "🎧" },
-    { name: "Watches", icon: "⌚" }
-  ],
-  products: [
-    { id: 1, title: "Wireless Bass Earbuds Pro", price: 1199, oldPrice: 1999, discount: "-40%", image: "https://via.placeholder.com/300x300?text=Earbuds", category: "Audio" },
-    { id: 2, title: "Smart Fitness Watch X2", price: 1599, oldPrice: 2499, discount: "-35%", image: "https://via.placeholder.com/300x300?text=Watch", category: "Watches" },
-    { id: 3, title: "Mini Electric Kettle 1.2L", price: 899, oldPrice: 1199, discount: "-25%", image: "https://via.placeholder.com/300x300?text=Kettle", category: "Kitchen" },
-    { id: 4, title: "Smart LED Night Lamp", price: 499, oldPrice: 999, discount: "-50%", image: "https://via.placeholder.com/300x300?text=Lamp", category: "Home" }
-  ],
-  footer: {
-    about: "Your one-stop destination for trending gadgets, home essentials, and lifestyle products at unbeatable prices.",
-    email: "customersupport.trinexo@gmail.com",
-    copyright: "© 2026 TriNexo. All rights reserved."
   },
-  support: {
-    whatsappNumber: "919999999999",
-    whatsappIcon: "💬",
-    aiIcon: "✨"
+  hero: {
+    type: 'image', // 'image' or 'video'
+    mediaUrl: '',
+    title: 'Welcome to TriNexo',
+    subtitle: 'Curated essentials delivered to your door.',
+    ctaText: 'Shop Now',
+    ctaLink: '#products'
+  },
+  categories: ['Electronics', 'Clothing', 'Accessories', 'Home'],
+  products: [],
+  pages: {
+    privacyPolicy: 'Write your Privacy Policy here from the Admin Panel.',
+    terms: 'Write your Terms & Conditions here.',
+    shippingPolicy: 'Write your Shipping Policy here.',
+    refundPolicy: 'Write your Refund Policy here.'
   }
 };
 
-function readData() {
-  if (!fs.existsSync(DATA_FILE)) {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(defaultData, null, 2));
+function readDB() {
+  if (!fs.existsSync(DB_FILE)) {
+    fs.writeFileSync(DB_FILE, JSON.stringify(defaultStore, null, 2));
+    return defaultStore;
   }
-  return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+  return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
 }
 
-function writeData(data) {
-  fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
+function writeDB(data) {
+  fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
 }
 
-// Public API for Frontend
+// --- PUBLIC API (Used by index.html storefront) ---
 app.get('/api/store', (req, res) => {
-  const data = readData();
-  const publicData = { ...data };
-  delete publicData.admin; // Password hide rakhein
+  const db = readDB();
+  const { admin, ...publicData } = db;
   res.json(publicData);
 });
 
-// Admin Login
+// --- ADMIN AUTH ---
+function verifyAdmin(req, res, next) {
+  const db = readDB();
+  const token = req.headers['x-admin-password'];
+  if (!token || token !== db.admin.password) {
+    return res.status(401).json({ error: 'Unauthorized: Invalid admin password' });
+  }
+  next();
+}
+
 app.post('/api/admin/login', (req, res) => {
-  const { username, password } = req.body;
-  const data = readData();
-  if (username === data.admin.username && password === data.admin.password) {
-    return res.json({ success: true, token: "trinexo-admin-ok" });
+  const db = readDB();
+  if (req.body.password === db.admin.password) {
+    return res.json({ success: true });
   }
-  res.status(401).json({ success: false, message: "Invalid credentials" });
+  res.status(401).json({ success: false, error: 'Wrong password' });
 });
 
-// Update Store Settings from Admin
-app.post('/api/admin/update', (req, res) => {
-  const { token, updates } = req.body;
-  if (token !== "trinexo-admin-ok") {
-    return res.status(403).json({ success: false, message: "Unauthorized" });
+app.put('/api/admin/password', verifyAdmin, (req, res) => {
+  const db = readDB();
+  if (!req.body.newPassword || req.body.newPassword.length < 4) {
+    return res.status(400).json({ error: 'Password too short' });
   }
-  const current = readData();
-  const updated = { ...current, ...updates };
-  writeData(updated);
-  res.json({ success: true, message: "Store updated live!" });
-});
-
-// Update Admin Credentials
-app.post('/api/admin/security', (req, res) => {
-  const { token, username, password } = req.body;
-  if (token !== "trinexo-admin-ok") return res.status(403).json({ success: false });
-  const data = readData();
-  data.admin.username = username || data.admin.username;
-  data.admin.password = password || data.admin.password;
-  writeData(data);
+  db.admin.password = req.body.newPassword;
+  writeDB(db);
   res.json({ success: true });
 });
 
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`TriNexo Backend running on port ${PORT}`));
+// --- MEDIA UPLOAD API (Images, Icons, Videos) ---
+app.post('/api/upload', verifyAdmin, upload.single('file'), (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+  res.json({
+    url: `/uploads/${req.file.filename}`,
+    type: req.file.mimetype.startsWith('video') ? 'video' : 'image'
+  });
+});
+
+// --- SETTINGS, THEME, BRANDING & HERO ---
+app.put('/api/admin/settings', verifyAdmin, (req, res) => {
+  const db = readDB();
+  db.settings = { ...db.settings, ...req.body };
+  writeDB(db);
+  res.json(db.settings);
+});
+
+app.put('/api/admin/hero', verifyAdmin, (req, res) => {
+  const db = readDB();
+  db.hero = { ...db.hero, ...req.body };
+  writeDB(db);
+  res.json(db.hero);
+});
+
+app.put('/api/admin/pages', verifyAdmin, (req, res) => {
+  const db = readDB();
+  db.pages = { ...db.pages, ...req.body };
+  writeDB(db);
+  res.json(db.pages);
+});
+
+app.put('/api/admin/categories', verifyAdmin, (req, res) => {
+  const db = readDB();
+  if (Array.isArray(req.body.categories)) {
+    db.categories = req.body.categories;
+    writeDB(db);
+  }
+  res.json(db.categories);
+});
+
+// --- PRODUCTS CRUD (With Variants: Sizes, Colors, Discounts, Multiple Images) ---
+app.post('/api/admin/products', verifyAdmin, (req, res) => {
+  const db = readDB();
+  const product = {
+    id: Date.now().toString(),
+    title: req.body.title || 'Untitled Product',
+    description: req.body.description || '',
+    category: req.body.category || 'Uncategorized',
+    price: Number(req.body.price) || 0,
+    compareAtPrice: Number(req.body.compareAtPrice) || 0, // Discount calculation ke liye
+    stock: Number(req.body.stock) || 0,
+    images: Array.isArray(req.body.images) ? req.body.images : [],
+    sizes: Array.isArray(req.body.sizes) ? req.body.sizes : [],
+    colors: Array.isArray(req.body.colors) ? req.body.colors : [],
+    active: req.body.active !== false,
+    createdAt: new Date().toISOString()
+  };
+  db.products.unshift(product);
+  writeDB(db);
+  res.json(product);
+});
+
+app.put('/api/admin/products/:id', verifyAdmin, (req, res) => {
+  const db = readDB();
+  const idx = db.products.findIndex(p => p.id === req.params.id);
+  if (idx === -1) return res.status(404).json({ error: 'Product not found' });
+  db.products[idx] = { ...db.products[idx], ...req.body, id: req.params.id };
+  writeDB(db);
+  res.json(db.products[idx]);
+});
+
+app.delete('/api/admin/products/:id', verifyAdmin, (req, res) => {
+  const db = readDB();
+  db.products = db.products.filter(p => p.id !== req.params.id);
+  writeDB(db);
+  res.json({ success: true });
+});
+
+app.listen(PORT, () => {
+  console.log(`TriNexo backend running on http://localhost:${PORT}`);
+});
