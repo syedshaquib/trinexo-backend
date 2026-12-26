@@ -40,7 +40,7 @@ const upload = multer({
 // Default Store Schema (Zero-Code Structure)
 const defaultStore = {
   admin: {
-    password: process.env.ADMIN_PASSWORD || 'admin123' // Apna purana password env me ya yahan set karein
+    password: process.env.ADMIN_PASSWORD || 'Shaquib95235'
   },
   settings: {
     storeName: 'TriNexo',
