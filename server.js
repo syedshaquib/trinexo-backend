@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const cors = require('cors');
 const multer = require('multer');
+const nodemailer = require('nodemailer');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -15,16 +16,13 @@ const DATA_DIR = path.join(__dirname, 'data');
 const UPLOADS_DIR = path.join(__dirname, 'uploads');
 const DB_FILE = path.join(DATA_DIR, 'store.json');
 
-// Auto-create required folders
 [DATA_DIR, UPLOADS_DIR].forEach(dir => {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 });
 
-// Serve static frontend and uploaded media
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/uploads', express.static(UPLOADS_DIR));
 
-// Multer setup for Image & Video uploads
 const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, UPLOADS_DIR),
   filename: (req, file, cb) => {
@@ -34,10 +32,9 @@ const storage = multer.diskStorage({
 });
 const upload = multer({
   storage,
-  limits: { fileSize: 50 * 1024 * 1024 } // 50MB max for videos/images
+  limits: { fileSize: 50 * 1024 * 1024 }
 });
 
-// Default Store Schema
 const defaultStore = {
   admin: {
     password: process.env.ADMIN_PASSWORD || 'Shaquib95235'
@@ -79,6 +76,7 @@ const defaultStore = {
   categories: ['Electronics', 'Clothing', 'Accessories', 'Home'],
   products: [],
   orders: [],
+  customers: [],
   pages: {
     privacyPolicy: 'Write your Privacy Policy here from the Admin Panel.',
     terms: 'Write your Terms & Conditions here.',
@@ -94,6 +92,7 @@ function readDB() {
   }
   const db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
   if (!Array.isArray(db.orders)) db.orders = [];
+  if (!Array.isArray(db.customers)) db.customers = [];
   if (!db.settings) db.settings = defaultStore.settings;
   if (!db.settings.payments) db.settings.payments = defaultStore.settings.payments;
   return db;
@@ -103,17 +102,158 @@ function writeDB(data) {
   fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
 }
 
-// --- PUBLIC API (Used by index.html storefront) ---
+// --- EMAIL HELPER (Order Confirmations) ---
+async function sendOrderEmails(order, storeName) {
+  const user = process.env.SMTP_USER;
+  const pass = process.env.SMTP_PASS;
+  if (!user || !pass) return; // Skips silently if SMTP env vars aren't set
+
+  const transporter = nodemailer.createTransport({
+    service: process.env.SMTP_SERVICE || 'gmail',
+    auth: { user, pass }
+  });
+
+  const itemsText = (order.items || [])
+    .map(i => `- ${i.title} x${i.qty} (${i.price})`)
+    .join('\n');
+
+  const summary = `Order #${order.id}\nCustomer: ${order.customer.name}\nPhone: ${order.customer.phone}\nAddress: ${order.customer.address}\nPayment: ${order.paymentMethod}\nTotal: ${order.total}\n\nItems:\n${itemsText}`;
+
+  const ownerEmail = process.env.OWNER_EMAIL || user;
+  await transporter.sendMail({
+    from: `"${storeName}" <${user}>`,
+    to: ownerEmail,
+    subject: `New Order #${order.id} — ${storeName}`,
+    text: `You received a new order!\n\n${summary}`
+  });
+
+  if (order.customer.email) {
+    await transporter.sendMail({
+      from: `"${storeName}" <${user}>`,
+      to: order.customer.email,
+      subject: `Order Confirmed #${order.id} — ${storeName}`,
+      text: `Hi ${order.customer.name},\n\nThank you for shopping with ${storeName}! Your order has been received.\n\n${summary}\n\nWe will notify you when your order ships.`
+    });
+  }
+}
+
+// --- PUBLIC STORE API ---
 app.get('/api/store', (req, res) => {
   const db = readDB();
-  const { admin, orders, ...publicData } = db;
+  const { admin, orders, customers, ...publicData } = db;
   res.json(publicData);
 });
 
-// Place a new order from the storefront
-app.post('/api/orders', (req, res) => {
+// --- AI ASSISTANT CHAT API ---
+app.post('/api/ai-chat', async (req, res) => {
+  const message = String((req.body && req.body.message) || '').trim();
+  if (!message) return res.status(400).json({ error: 'Message is required.' });
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.json({
+      reply: 'The AI Assistant is almost ready! Please add GEMINI_API_KEY in Render Environment Variables to activate live replies.'
+    });
+  }
+
+  try {
+    const db = readDB();
+    const storeName = (db.settings && db.settings.storeName) || 'TriNexo';
+    const productSummary = (db.products || [])
+      .filter(p => p.active !== false)
+      .slice(0, 30)
+      .map(p => `${p.title} (${p.category}, Price: ${p.price})`)
+      .join('; ');
+
+    const systemPrompt = `You are the helpful shopping assistant for ${storeName}. Keep answers concise, friendly, and in English. Available products: ${productSummary || 'None listed yet'}. Payment options: COD and UPI.`;
+
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            { role: 'user', parts: [{ text: `${systemPrompt}\n\nCustomer question: ${message}` }] }
+          ]
+        })
+      }
+    );
+
+    const data = await response.json();
+    const reply =
+      data?.candidates?.[0]?.content?.parts?.[0]?.text ||
+      'Sorry, I could not generate a response right now. Please try again.';
+    res.json({ reply });
+  } catch (err) {
+    res.status(500).json({ error: 'AI service error. Please try again shortly.' });
+  }
+});
+
+// --- CUSTOMER AUTH & ORDER HISTORY ---
+app.post('/api/customer/register', (req, res) => {
   const db = readDB();
-  const { customer, paymentMethod, items, total } = req.body || {};
+  const name = String(req.body.name || '').trim();
+  const contact = String(req.body.contact || '').trim().toLowerCase();
+  const password = String(req.body.password || '').trim();
+
+  if (!name || !contact || password.length < 4) {
+    return res.status(400).json({ error: 'Name, email/phone, and password (min 4 chars) are required.' });
+  }
+
+  const exists = db.customers.find(c => c.contact === contact);
+  if (exists) {
+    return res.status(409).json({ error: 'An account with this email/phone already exists. Please sign in.' });
+  }
+
+  const customer = {
+    id: Date.now().toString(),
+    name,
+    contact,
+    password,
+    createdAt: new Date().toISOString()
+  };
+  db.customers.push(customer);
+  writeDB(db);
+  res.status(201).json({
+    success: true,
+    customer: { id: customer.id, name: customer.name, contact: customer.contact }
+  });
+});
+
+app.post('/api/customer/login', (req, res) => {
+  const db = readDB();
+  const contact = String(req.body.contact || '').trim().toLowerCase();
+  const password = String(req.body.password || '').trim();
+
+  const customer = db.customers.find(c => c.contact === contact && c.password === password);
+  if (!customer) {
+    return res.status(401).json({ error: 'Invalid email/phone or password.' });
+  }
+  res.json({
+    success: true,
+    customer: { id: customer.id, name: customer.name, contact: customer.contact }
+  });
+});
+
+app.get('/api/customer/orders', (req, res) => {
+  const db = readDB();
+  const contact = String(req.query.contact || '').trim().toLowerCase();
+  if (!contact) return res.status(400).json({ error: 'Contact is required.' });
+
+  const orders = (db.orders || []).filter(o => {
+    const phone = String(o.customer?.phone || '').trim().toLowerCase();
+    const email = String(o.customer?.email || '').trim().toLowerCase();
+    const accountContact = String(o.customerContact || '').trim().toLowerCase();
+    return phone === contact || email === contact || accountContact === contact;
+  });
+  res.json({ orders });
+});
+
+// --- PLACE ORDER ---
+app.post('/api/orders', async (req, res) => {
+  const db = readDB();
+  const { customer, paymentMethod, items, total, customerContact } = req.body || {};
 
   if (!customer || !customer.name || !customer.phone || !customer.address) {
     return res.status(400).json({ error: 'Customer name, phone, and address are required.' });
@@ -124,9 +264,11 @@ app.post('/api/orders', (req, res) => {
 
   const order = {
     id: Date.now().toString(),
+    customerContact: String(customerContact || '').trim().toLowerCase(),
     customer: {
       name: String(customer.name).trim(),
       phone: String(customer.phone).trim(),
+      email: String(customer.email || '').trim(),
       address: String(customer.address).trim()
     },
     paymentMethod: paymentMethod || 'COD',
@@ -138,6 +280,11 @@ app.post('/api/orders', (req, res) => {
 
   db.orders.unshift(order);
   writeDB(db);
+
+  sendOrderEmails(order, db.settings?.storeName || 'TriNexo').catch(err => {
+    console.error('Email notification failed:', err.message);
+  });
+
   res.status(201).json({ success: true, order });
 });
 
@@ -189,7 +336,7 @@ app.put('/api/admin/orders/:id', verifyAdmin, (req, res) => {
   res.json({ success: true, order: db.orders[idx] });
 });
 
-// --- MEDIA UPLOAD API (Images, Icons, Videos) ---
+// --- MEDIA UPLOAD API ---
 function handleUpload(req, res) {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
   res.json({
