@@ -122,7 +122,19 @@ async function getStoreDoc() {
         title: 'Welcome to TriNexo',
         subtitle: 'Curated essentials delivered to your door.',
         ctaText: 'Shop Now',
-        ctaLink: '#products'
+        ctaLink: '#products',
+        slides: [
+          {
+            id: 'slide-default',
+            type: 'image',
+            mediaType: 'image',
+            mediaUrl: '',
+            title: 'Welcome to TriNexo',
+            subtitle: 'Curated essentials delivered to your door.',
+            ctaText: 'Shop Now',
+            ctaLink: '#products'
+          }
+        ]
       },
       categories: ['Electronics', 'Clothing', 'Accessories', 'Home'],
       pages: {
@@ -441,7 +453,40 @@ app.put('/api/admin/settings', verifyAdmin, async (req, res) => {
 
 app.put('/api/admin/hero', verifyAdmin, async (req, res) => {
   const doc = await getStoreDoc();
-  doc.hero = { ...doc.hero, ...req.body };
+  const body = req.body || {};
+
+  // Support multi-banner slides array (image & video)
+  if (Array.isArray(body.slides)) {
+    const cleanSlides = body.slides.map((s, idx) => ({
+      id: s.id || `slide-${Date.now()}-${idx}`,
+      mediaType: s.mediaType === 'video' || s.type === 'video' ? 'video' : 'image',
+      type: s.mediaType === 'video' || s.type === 'video' ? 'video' : 'image',
+      mediaUrl: String(s.mediaUrl || '').trim(),
+      title: String(s.title || '').trim(),
+      subtitle: String(s.subtitle || '').trim(),
+      ctaText: String(s.ctaText || '').trim(),
+      ctaLink: String(s.ctaLink || '#products').trim()
+    }));
+
+    const first = cleanSlides[0] || {
+      mediaType: 'image',
+      type: 'image',
+      mediaUrl: '',
+      title: '',
+      subtitle: '',
+      ctaText: '',
+      ctaLink: '#products'
+    };
+
+    doc.hero = {
+      ...doc.hero,
+      ...first,
+      slides: cleanSlides
+    };
+  } else {
+    doc.hero = { ...doc.hero, ...body };
+  }
+
   doc.markModified('hero');
   await doc.save();
   res.json(doc.hero);
