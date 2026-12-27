@@ -3,7 +3,6 @@ const express = require('express');
 const path = require('path');
 const cors = require('cors');
 const multer = require('multer');
-const nodemailer = require('nodemailer');
 const mongoose = require('mongoose');
 const cloudinary = require('cloudinary').v2;
 
@@ -152,27 +151,41 @@ async function getStoreDoc() {
   return doc;
 }
 
-// --- EMAIL HELPERS (Supports SMTP_USER/PASS or EMAIL_USER/PASS) ---
-function createMailTransporter() {
-  const user = process.env.SMTP_USER || process.env.EMAIL_USER;
-  const pass = process.env.SMTP_PASS || process.env.EMAIL_PASS;
-  if (!user || !pass) {
-    console.warn('⚠️ Email skipped: SMTP_USER/SMTP_PASS not set in Render Environment Variables.');
-    return null;
+// --- EMAIL HELPERS (Using Resend HTTPS API - Works on Render Free Plan) ---
+async function sendEmailViaResend({ to, subject, text, storeName }) {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) {
+    console.warn('⚠️ Email skipped: RESEND_API_KEY not set in Render Environment Variables.');
+    return;
   }
-  return {
-    user,
-    transporter: nodemailer.createTransport({
-      service: process.env.SMTP_SERVICE || 'gmail',
-      auth: { user, pass }
+
+  // Default sender is onboarding@resend.dev (until you verify your domain on Resend)
+  const fromEmail = process.env.RESEND_FROM || 'onboarding@resend.dev';
+  const from = `${storeName} <${fromEmail}>`;
+
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${apiKey}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      from,
+      to: Array.isArray(to) ? to : [to],
+      subject,
+      text
     })
-  };
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`Resend API Error (${response.status}): ${errText}`);
+  }
+
+  return await response.json();
 }
 
 async function sendOrderEmails(order, storeName) {
-  const mail = createMailTransporter();
-  if (!mail) return;
-
   const itemsText = (order.items || [])
     .map(i => `- ${i.title} x${i.qty} (₹${i.price})`)
     .join('\n');
@@ -180,20 +193,22 @@ async function sendOrderEmails(order, storeName) {
   const utrLine = order.utrNumber ? `\nUTR / Transaction ID: ${order.utrNumber}` : '';
   const summary = `Order #${order.id}\nCustomer: ${order.customer.name}\nPhone: ${order.customer.phone}\nEmail: ${order.customer.email || 'N/A'}\nAddress: ${order.customer.address}\nPayment: ${order.paymentMethod}${utrLine}\nTotal: ₹${order.total}\n\nItems:\n${itemsText}`;
 
-  const ownerEmail = process.env.OWNER_EMAIL || mail.user;
-  await mail.transporter.sendMail({
-    from: `"${storeName}" <${mail.user}>`,
-    to: ownerEmail,
-    subject: `New Order #${order.id} — ${storeName}`,
-    text: `You received a new order!\n\n${summary}`
-  });
+  const ownerEmail = process.env.OWNER_EMAIL || process.env.SMTP_USER || process.env.EMAIL_USER;
+  if (ownerEmail) {
+    await sendEmailViaResend({
+      to: ownerEmail,
+      subject: `New Order #${order.id} — ${storeName}`,
+      text: `You received a new order!\n\n${summary}`,
+      storeName
+    });
+  }
 
   if (order.customer.email) {
-    await mail.transporter.sendMail({
-      from: `"${storeName}" <${mail.user}>`,
+    await sendEmailViaResend({
       to: order.customer.email,
       subject: `Order Received #${order.id} — ${storeName}`,
-      text: `Hi ${order.customer.name},\n\nThank you for shopping with ${storeName}! Your order has been received and is currently Pending verification.\n\n${summary}\n\nWe will email you again as soon as your order is confirmed.`
+      text: `Hi ${order.customer.name},\n\nThank you for shopping with ${storeName}! Your order has been received and is currently Pending verification.\n\n${summary}\n\nWe will email you again as soon as your order is confirmed.`,
+      storeName
     });
   }
   console.log(`✅ Order received emails sent for #${order.id}`);
@@ -201,19 +216,17 @@ async function sendOrderEmails(order, storeName) {
 
 async function sendStatusUpdateEmail(order, storeName, newStatus) {
   if (!order.customer || !order.customer.email) return;
-  const mail = createMailTransporter();
-  if (!mail) return;
 
   const itemsText = (order.items || [])
     .map(i => `- ${i.title} x${i.qty} (₹${i.price})`)
     .join('\n');
 
   const utrLine = order.utrNumber ? `\nUTR / Transaction ID: ${order.utrNumber}` : '';
-  await mail.transporter.sendMail({
-    from: `"${storeName}" <${mail.user}>`,
+  await sendEmailViaResend({
     to: order.customer.email,
     subject: `Order ${newStatus} #${order.id} — ${storeName}`,
-    text: `Hi ${order.customer.name},\n\nYour order status at ${storeName} has been updated to: ${newStatus}.\n\nOrder #${order.id}\nPayment: ${order.paymentMethod}${utrLine}\nTotal: ₹${order.total}\n\nItems:\n${itemsText}\n\nThank you for shopping with ${storeName}!`
+    text: `Hi ${order.customer.name},\n\nYour order status at ${storeName} has been updated to: ${newStatus}.\n\nOrder #${order.id}\nPayment: ${order.paymentMethod}${utrLine}\nTotal: ₹${order.total}\n\nItems:\n${itemsText}\n\nThank you for shopping with ${storeName}!`,
+    storeName
   });
   console.log(`✅ Status update email (${newStatus}) sent to ${order.customer.email}`);
 }
