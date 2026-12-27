@@ -66,6 +66,7 @@ const OrderSchema = new mongoose.Schema({
     address: String
   },
   paymentMethod: { type: String, default: 'COD' },
+  utrNumber: { type: String, default: '' },
   items: { type: Array, default: [] },
   total: { type: Number, default: 0 },
   status: { type: String, default: 'Pending' }
@@ -101,7 +102,7 @@ async function getStoreDoc() {
         payments: {
           upiId: 'drsyedshaquib-2@okicici',
           upiName: 'TriNexo',
-          note: 'After completing UPI payment, please share the screenshot on WhatsApp for quick confirmation.',
+          note: 'After completing UPI payment, please enter your 12-digit UTR number.',
           codEnabled: true,
           upiEnabled: true
         },
@@ -151,39 +152,70 @@ async function getStoreDoc() {
   return doc;
 }
 
-// --- EMAIL HELPER (Order Confirmations) ---
-async function sendOrderEmails(order, storeName) {
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
-  if (!user || !pass) return;
+// --- EMAIL HELPERS (Supports SMTP_USER/PASS or EMAIL_USER/PASS) ---
+function createMailTransporter() {
+  const user = process.env.SMTP_USER || process.env.EMAIL_USER;
+  const pass = process.env.SMTP_PASS || process.env.EMAIL_PASS;
+  if (!user || !pass) {
+    console.warn('⚠️ Email skipped: SMTP_USER/SMTP_PASS not set in Render Environment Variables.');
+    return null;
+  }
+  return {
+    user,
+    transporter: nodemailer.createTransport({
+      service: process.env.SMTP_SERVICE || 'gmail',
+      auth: { user, pass }
+    })
+  };
+}
 
-  const transporter = nodemailer.createTransport({
-    service: process.env.SMTP_SERVICE || 'gmail',
-    auth: { user, pass }
-  });
+async function sendOrderEmails(order, storeName) {
+  const mail = createMailTransporter();
+  if (!mail) return;
 
   const itemsText = (order.items || [])
-    .map(i => `- ${i.title} x${i.qty} (${i.price})`)
+    .map(i => `- ${i.title} x${i.qty} (₹${i.price})`)
     .join('\n');
 
-  const summary = `Order #${order.id}\nCustomer: ${order.customer.name}\nPhone: ${order.customer.phone}\nAddress: ${order.customer.address}\nPayment: ${order.paymentMethod}\nTotal: ${order.total}\n\nItems:\n${itemsText}`;
+  const utrLine = order.utrNumber ? `\nUTR / Transaction ID: ${order.utrNumber}` : '';
+  const summary = `Order #${order.id}\nCustomer: ${order.customer.name}\nPhone: ${order.customer.phone}\nEmail: ${order.customer.email || 'N/A'}\nAddress: ${order.customer.address}\nPayment: ${order.paymentMethod}${utrLine}\nTotal: ₹${order.total}\n\nItems:\n${itemsText}`;
 
-  const ownerEmail = process.env.OWNER_EMAIL || user;
-  await transporter.sendMail({
-    from: `"${storeName}" <${user}>`,
+  const ownerEmail = process.env.OWNER_EMAIL || mail.user;
+  await mail.transporter.sendMail({
+    from: `"${storeName}" <${mail.user}>`,
     to: ownerEmail,
     subject: `New Order #${order.id} — ${storeName}`,
     text: `You received a new order!\n\n${summary}`
   });
 
   if (order.customer.email) {
-    await transporter.sendMail({
-      from: `"${storeName}" <${user}>`,
+    await mail.transporter.sendMail({
+      from: `"${storeName}" <${mail.user}>`,
       to: order.customer.email,
-      subject: `Order Confirmed #${order.id} — ${storeName}`,
-      text: `Hi ${order.customer.name},\n\nThank you for shopping with ${storeName}! Your order has been received.\n\n${summary}\n\nWe will notify you when your order ships.`
+      subject: `Order Received #${order.id} — ${storeName}`,
+      text: `Hi ${order.customer.name},\n\nThank you for shopping with ${storeName}! Your order has been received and is currently Pending verification.\n\n${summary}\n\nWe will email you again as soon as your order is confirmed.`
     });
   }
+  console.log(`✅ Order received emails sent for #${order.id}`);
+}
+
+async function sendStatusUpdateEmail(order, storeName, newStatus) {
+  if (!order.customer || !order.customer.email) return;
+  const mail = createMailTransporter();
+  if (!mail) return;
+
+  const itemsText = (order.items || [])
+    .map(i => `- ${i.title} x${i.qty} (₹${i.price})`)
+    .join('\n');
+
+  const utrLine = order.utrNumber ? `\nUTR / Transaction ID: ${order.utrNumber}` : '';
+  await mail.transporter.sendMail({
+    from: `"${storeName}" <${mail.user}>`,
+    to: order.customer.email,
+    subject: `Order ${newStatus} #${order.id} — ${storeName}`,
+    text: `Hi ${order.customer.name},\n\nYour order status at ${storeName} has been updated to: ${newStatus}.\n\nOrder #${order.id}\nPayment: ${order.paymentMethod}${utrLine}\nTotal: ₹${order.total}\n\nItems:\n${itemsText}\n\nThank you for shopping with ${storeName}!`
+  });
+  console.log(`✅ Status update email (${newStatus}) sent to ${order.customer.email}`);
 }
 
 // --- HEALTH CHECK ---
@@ -329,13 +361,16 @@ app.get('/api/customer/orders', async (req, res) => {
 // --- PLACE ORDER ---
 app.post('/api/orders', async (req, res) => {
   try {
-    const { customer, paymentMethod, items, total, customerContact } = req.body || {};
+    const { customer, paymentMethod, utrNumber, items, total, customerContact } = req.body || {};
 
     if (!customer || !customer.name || !customer.phone || !customer.address) {
       return res.status(400).json({ error: 'Customer name, phone, and address are required.' });
     }
     if (!Array.isArray(items) || !items.length) {
       return res.status(400).json({ error: 'Order must contain at least one item.' });
+    }
+    if (paymentMethod === 'UPI' && !String(utrNumber || '').trim()) {
+      return res.status(400).json({ error: 'Please enter the 12-digit UTR / Transaction ID for UPI payment.' });
     }
 
     const orderDoc = await Order.create({
@@ -347,6 +382,7 @@ app.post('/api/orders', async (req, res) => {
         address: String(customer.address).trim()
       },
       paymentMethod: paymentMethod || 'COD',
+      utrNumber: paymentMethod === 'UPI' ? String(utrNumber || '').trim() : '',
       items,
       total: Number(total) || 0,
       status: 'Pending'
@@ -356,7 +392,7 @@ app.post('/api/orders', async (req, res) => {
     const doc = await getStoreDoc();
 
     sendOrderEmails(order, doc.settings?.storeName || 'TriNexo').catch(err => {
-      console.error('Email notification failed:', err.message);
+      console.error('❌ Email notification failed:', err.message);
     });
 
     res.status(201).json({ success: true, order });
@@ -414,9 +450,18 @@ app.put('/api/admin/orders/:id', verifyAdmin, async (req, res) => {
     if (!newStatus || !allowedStatuses.includes(newStatus)) {
       return res.status(400).json({ error: 'Invalid status' });
     }
-    const order = await Order.findByIdAndUpdate(req.params.id, { status: newStatus }, { new: true });
-    if (!order) return res.status(404).json({ error: 'Order not found' });
-    res.json({ success: true, order: { ...order.toObject(), id: order._id.toString() } });
+    const orderDoc = await Order.findByIdAndUpdate(req.params.id, { status: newStatus }, { new: true });
+    if (!orderDoc) return res.status(404).json({ error: 'Order not found' });
+
+    const order = { ...orderDoc.toObject(), id: orderDoc._id.toString() };
+    const doc = await getStoreDoc();
+
+    // Send automatic email when admin updates status
+    sendStatusUpdateEmail(order, doc.settings?.storeName || 'TriNexo', newStatus).catch(err => {
+      console.error('❌ Status update email failed:', err.message);
+    });
+
+    res.json({ success: true, order });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -455,7 +500,6 @@ app.put('/api/admin/hero', verifyAdmin, async (req, res) => {
   const doc = await getStoreDoc();
   const body = req.body || {};
 
-  // Support multi-banner slides array (image & video)
   if (Array.isArray(body.slides)) {
     const cleanSlides = body.slides.map((s, idx) => ({
       id: s.id || `slide-${Date.now()}-${idx}`,
@@ -478,11 +522,7 @@ app.put('/api/admin/hero', verifyAdmin, async (req, res) => {
       ctaLink: '#products'
     };
 
-    doc.hero = {
-      ...doc.hero,
-      ...first,
-      slides: cleanSlides
-    };
+    doc.hero = { ...doc.hero, ...first, slides: cleanSlides };
   } else {
     doc.hero = { ...doc.hero, ...body };
   }
