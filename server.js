@@ -219,7 +219,7 @@ app.post('/api/ai-chat', async (req, res) => {
     const systemPrompt = `You are the helpful shopping assistant for ${storeName}. Keep answers concise, friendly, and in English. Available products: ${productSummary || 'None listed yet'}. Payment options: COD and UPI.`;
 
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
