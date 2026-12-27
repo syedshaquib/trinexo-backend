@@ -231,12 +231,22 @@ app.post('/api/ai-chat', async (req, res) => {
       }
     );
 
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error('❌ Gemini API Error:', response.status, errorText);
+      return res.status(response.status).json({
+        error: 'Failed to communicate with AI service.',
+        details: errorText
+      });
+    }
+
     const data = await response.json();
     const reply =
       data?.candidates?.[0]?.content?.parts?.[0]?.text ||
       'Sorry, I could not generate a response right now. Please try again.';
     res.json({ reply });
   } catch (err) {
+    console.error('❌ AI Chat Catch Error:', err);
     res.status(500).json({ error: 'AI service error. Please try again shortly.' });
   }
 });
