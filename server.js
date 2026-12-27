@@ -159,8 +159,8 @@ async function sendEmailViaResend({ to, subject, text, storeName }) {
     return;
   }
 
-  // Default sender is onboarding@resend.dev (until you verify your domain on Resend)
-  const fromEmail = process.env.RESEND_FROM || 'onboarding@resend.dev';
+  // Uses FROM_EMAIL (or RESEND_FROM) from Render Environment Variables
+  const fromEmail = process.env.FROM_EMAIL || process.env.RESEND_FROM || 'noreply@trinexo.in';
   const from = `${storeName} <${fromEmail}>`;
 
   const response = await fetch('https://api.resend.com/emails', {
