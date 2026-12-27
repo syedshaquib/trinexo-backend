@@ -1,9 +1,11 @@
+require('dotenv').config();
 const express = require('express');
-const fs = require('fs');
 const path = require('path');
 const cors = require('cors');
 const multer = require('multer');
 const nodemailer = require('nodemailer');
+const mongoose = require('mongoose');
+const cloudinary = require('cloudinary').v2;
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -11,102 +13,137 @@ const PORT = process.env.PORT || 3000;
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
-
-const DATA_DIR = path.join(__dirname, 'data');
-const UPLOADS_DIR = path.join(__dirname, 'uploads');
-const DB_FILE = path.join(DATA_DIR, 'store.json');
-
-[DATA_DIR, UPLOADS_DIR].forEach(dir => {
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-});
-
 app.use(express.static(path.join(__dirname, 'public')));
-app.use('/uploads', express.static(UPLOADS_DIR));
 
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, UPLOADS_DIR),
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    cb(null, `${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`);
-  }
+// --- CLOUDINARY CONFIG ---
+cloudinary.config({
+  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+  api_key: process.env.CLOUDINARY_API_KEY,
+  api_secret: process.env.CLOUDINARY_API_SECRET
 });
+
+// Memory storage for direct Cloudinary upload
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 50 * 1024 * 1024 }
 });
 
-const defaultStore = {
-  admin: {
-    password: process.env.ADMIN_PASSWORD || 'Shaquib95235'
-  },
-  settings: {
-    storeName: 'TriNexo',
-    storeNameColor: '#111827',
-    storeNameFont: 'Inter, sans-serif',
-    logoUrl: '',
-    whatsappIconUrl: '',
-    whatsappNumber: '',
-    aiIconUrl: '',
-    upiId: 'drsyedshaquib-2@okicici',
-    payments: {
-      upiId: 'drsyedshaquib-2@okicici',
-      upiName: 'TriNexo',
-      note: 'After completing UPI payment, please share the screenshot on WhatsApp for quick confirmation.',
-      codEnabled: true,
-      upiEnabled: true
-    },
-    searchBarPlaceholder: 'Search products in TriNexo...',
-    searchBarEnabled: true,
-    colors: {
-      background: '#ffffff',
-      surface: '#f9fafb',
-      text: '#111827',
-      primary: '#111827',
-      accent: '#2563eb'
-    }
-  },
-  hero: {
-    type: 'image',
-    mediaUrl: '',
-    title: 'Welcome to TriNexo',
-    subtitle: 'Curated essentials delivered to your door.',
-    ctaText: 'Shop Now',
-    ctaLink: '#products'
-  },
-  categories: ['Electronics', 'Clothing', 'Accessories', 'Home'],
-  products: [],
-  orders: [],
-  customers: [],
-  pages: {
-    privacyPolicy: 'Write your Privacy Policy here from the Admin Panel.',
-    terms: 'Write your Terms & Conditions here.',
-    shippingPolicy: 'Write your Shipping Policy here.',
-    refundPolicy: 'Write your Refund Policy here.'
-  }
-};
+// --- MONGODB CONNECTION ---
+mongoose.connect(process.env.MONGO_URI)
+  .then(() => console.log('✅ MongoDB Connected'))
+  .catch(err => console.error('❌ MongoDB Connection Error:', err.message));
 
-function readDB() {
-  if (!fs.existsSync(DB_FILE)) {
-    fs.writeFileSync(DB_FILE, JSON.stringify(defaultStore, null, 2));
-    return defaultStore;
-  }
-  const db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-  if (!Array.isArray(db.orders)) db.orders = [];
-  if (!Array.isArray(db.customers)) db.customers = [];
-  if (!db.settings) db.settings = defaultStore.settings;
-  if (!db.settings.payments) db.settings.payments = defaultStore.settings.payments;
-  return db;
-}
+// --- SCHEMAS & MODELS ---
+const StoreSchema = new mongoose.Schema({
+  key: { type: String, default: 'main', unique: true },
+  adminPassword: { type: String, default: process.env.ADMIN_PASSWORD || 'Shaquib95235' },
+  settings: { type: Object, default: {} },
+  hero: { type: Object, default: {} },
+  categories: { type: [String], default: ['Electronics', 'Clothing', 'Accessories', 'Home'] },
+  pages: { type: Object, default: {} }
+});
 
-function writeDB(data) {
-  fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
+const ProductSchema = new mongoose.Schema({
+  title: { type: String, default: 'Untitled Product' },
+  description: { type: String, default: '' },
+  category: { type: String, default: 'Uncategorized' },
+  price: { type: Number, default: 0 },
+  compareAtPrice: { type: Number, default: 0 },
+  comparePrice: { type: Number, default: 0 },
+  stock: { type: Number, default: 0 },
+  images: { type: [String], default: [] },
+  sizes: { type: [String], default: [] },
+  colors: { type: [String], default: [] },
+  active: { type: Boolean, default: true }
+}, { timestamps: true });
+
+const OrderSchema = new mongoose.Schema({
+  customerContact: { type: String, default: '' },
+  customer: {
+    name: String,
+    phone: String,
+    email: String,
+    address: String
+  },
+  paymentMethod: { type: String, default: 'COD' },
+  items: { type: Array, default: [] },
+  total: { type: Number, default: 0 },
+  status: { type: String, default: 'Pending' }
+}, { timestamps: true });
+
+const CustomerSchema = new mongoose.Schema({
+  name: String,
+  contact: { type: String, unique: true, lowercase: true, trim: true },
+  password: String
+}, { timestamps: true });
+
+const Store = mongoose.model('Store', StoreSchema);
+const Product = mongoose.model('Product', ProductSchema);
+const Order = mongoose.model('Order', OrderSchema);
+const Customer = mongoose.model('Customer', CustomerSchema);
+
+// Default Store Seed
+async function getStoreDoc() {
+  let doc = await Store.findOne({ key: 'main' });
+  if (!doc) {
+    doc = await Store.create({
+      key: 'main',
+      adminPassword: process.env.ADMIN_PASSWORD || 'Shaquib95235',
+      settings: {
+        storeName: 'TriNexo',
+        storeNameColor: '#111827',
+        storeNameFont: 'Inter, sans-serif',
+        logoUrl: '',
+        whatsappIconUrl: '',
+        whatsappNumber: '',
+        aiIconUrl: '',
+        upiId: 'drsyedshaquib-2@okicici',
+        payments: {
+          upiId: 'drsyedshaquib-2@okicici',
+          upiName: 'TriNexo',
+          note: 'After completing UPI payment, please share the screenshot on WhatsApp for quick confirmation.',
+          codEnabled: true,
+          upiEnabled: true
+        },
+        searchBarPlaceholder: 'Search products in TriNexo...',
+        searchBarEnabled: true,
+        colors: {
+          background: '#ffffff',
+          surface: '#f9fafb',
+          text: '#111827',
+          primary: '#111827',
+          accent: '#2563eb'
+        }
+      },
+      hero: {
+        type: 'image',
+        mediaType: 'image',
+        mediaUrl: '',
+        title: 'Welcome to TriNexo',
+        subtitle: 'Curated essentials delivered to your door.',
+        ctaText: 'Shop Now',
+        ctaLink: '#products'
+      },
+      categories: ['Electronics', 'Clothing', 'Accessories', 'Home'],
+      pages: {
+        privacyPolicy: 'Write your Privacy Policy here from the Admin Panel.',
+        terms: 'Write your Terms & Conditions here.',
+        shippingPolicy: 'Write your Shipping Policy here.',
+        refundPolicy: 'Write your Refund Policy here.',
+        privacy: '',
+        shipping: '',
+        refund: ''
+      }
+    });
+  }
+  return doc;
 }
 
 // --- EMAIL HELPER (Order Confirmations) ---
 async function sendOrderEmails(order, storeName) {
   const user = process.env.SMTP_USER;
   const pass = process.env.SMTP_PASS;
-  if (!user || !pass) return; // Skips silently if SMTP env vars aren't set
+  if (!user || !pass) return;
 
   const transporter = nodemailer.createTransport({
     service: process.env.SMTP_SERVICE || 'gmail',
@@ -137,11 +174,26 @@ async function sendOrderEmails(order, storeName) {
   }
 }
 
+// --- HEALTH CHECK ---
+app.get('/', (req, res) => {
+  res.send('TriNexo backend running with MongoDB & Cloudinary!');
+});
+
 // --- PUBLIC STORE API ---
-app.get('/api/store', (req, res) => {
-  const db = readDB();
-  const { admin, orders, customers, ...publicData } = db;
-  res.json(publicData);
+app.get('/api/store', async (req, res) => {
+  try {
+    const doc = await getStoreDoc();
+    const products = await Product.find().sort({ createdAt: -1 }).lean();
+    res.json({
+      settings: doc.settings,
+      hero: doc.hero,
+      categories: doc.categories,
+      pages: doc.pages,
+      products: products.map(p => ({ ...p, id: p._id.toString() }))
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // --- AI ASSISTANT CHAT API ---
@@ -157,11 +209,10 @@ app.post('/api/ai-chat', async (req, res) => {
   }
 
   try {
-    const db = readDB();
-    const storeName = (db.settings && db.settings.storeName) || 'TriNexo';
-    const productSummary = (db.products || [])
-      .filter(p => p.active !== false)
-      .slice(0, 30)
+    const doc = await getStoreDoc();
+    const storeName = (doc.settings && doc.settings.storeName) || 'TriNexo';
+    const activeProducts = await Product.find({ active: { $ne: false } }).limit(30).lean();
+    const productSummary = activeProducts
       .map(p => `${p.title} (${p.category}, Price: ${p.price})`)
       .join('; ');
 
@@ -191,232 +242,259 @@ app.post('/api/ai-chat', async (req, res) => {
 });
 
 // --- CUSTOMER AUTH & ORDER HISTORY ---
-app.post('/api/customer/register', (req, res) => {
-  const db = readDB();
-  const name = String(req.body.name || '').trim();
-  const contact = String(req.body.contact || '').trim().toLowerCase();
-  const password = String(req.body.password || '').trim();
+app.post('/api/customer/register', async (req, res) => {
+  try {
+    const name = String(req.body.name || '').trim();
+    const contact = String(req.body.contact || '').trim().toLowerCase();
+    const password = String(req.body.password || '').trim();
 
-  if (!name || !contact || password.length < 4) {
-    return res.status(400).json({ error: 'Name, email/phone, and password (min 4 chars) are required.' });
+    if (!name || !contact || password.length < 4) {
+      return res.status(400).json({ error: 'Name, email/phone, and password (min 4 chars) are required.' });
+    }
+
+    const exists = await Customer.findOne({ contact });
+    if (exists) {
+      return res.status(409).json({ error: 'An account with this email/phone already exists. Please sign in.' });
+    }
+
+    const customer = await Customer.create({ name, contact, password });
+    res.status(201).json({
+      success: true,
+      customer: { id: customer._id.toString(), name: customer.name, contact: customer.contact }
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
-
-  const exists = db.customers.find(c => c.contact === contact);
-  if (exists) {
-    return res.status(409).json({ error: 'An account with this email/phone already exists. Please sign in.' });
-  }
-
-  const customer = {
-    id: Date.now().toString(),
-    name,
-    contact,
-    password,
-    createdAt: new Date().toISOString()
-  };
-  db.customers.push(customer);
-  writeDB(db);
-  res.status(201).json({
-    success: true,
-    customer: { id: customer.id, name: customer.name, contact: customer.contact }
-  });
 });
 
-app.post('/api/customer/login', (req, res) => {
-  const db = readDB();
-  const contact = String(req.body.contact || '').trim().toLowerCase();
-  const password = String(req.body.password || '').trim();
+app.post('/api/customer/login', async (req, res) => {
+  try {
+    const contact = String(req.body.contact || '').trim().toLowerCase();
+    const password = String(req.body.password || '').trim();
 
-  const customer = db.customers.find(c => c.contact === contact && c.password === password);
-  if (!customer) {
-    return res.status(401).json({ error: 'Invalid email/phone or password.' });
+    const customer = await Customer.findOne({ contact, password });
+    if (!customer) {
+      return res.status(401).json({ error: 'Invalid email/phone or password.' });
+    }
+    res.json({
+      success: true,
+      customer: { id: customer._id.toString(), name: customer.name, contact: customer.contact }
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
-  res.json({
-    success: true,
-    customer: { id: customer.id, name: customer.name, contact: customer.contact }
-  });
 });
 
-app.get('/api/customer/orders', (req, res) => {
-  const db = readDB();
-  const contact = String(req.query.contact || '').trim().toLowerCase();
-  if (!contact) return res.status(400).json({ error: 'Contact is required.' });
+app.get('/api/customer/orders', async (req, res) => {
+  try {
+    const contact = String(req.query.contact || '').trim().toLowerCase();
+    if (!contact) return res.status(400).json({ error: 'Contact is required.' });
 
-  const orders = (db.orders || []).filter(o => {
-    const phone = String(o.customer?.phone || '').trim().toLowerCase();
-    const email = String(o.customer?.email || '').trim().toLowerCase();
-    const accountContact = String(o.customerContact || '').trim().toLowerCase();
-    return phone === contact || email === contact || accountContact === contact;
-  });
-  res.json({ orders });
+    const orders = await Order.find({
+      $or: [
+        { customerContact: contact },
+        { 'customer.phone': new RegExp(`^${contact}$`, 'i') },
+        { 'customer.email': new RegExp(`^${contact}$`, 'i') }
+      ]
+    }).sort({ createdAt: -1 }).lean();
+
+    res.json({ orders: orders.map(o => ({ ...o, id: o._id.toString() })) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // --- PLACE ORDER ---
 app.post('/api/orders', async (req, res) => {
-  const db = readDB();
-  const { customer, paymentMethod, items, total, customerContact } = req.body || {};
+  try {
+    const { customer, paymentMethod, items, total, customerContact } = req.body || {};
 
-  if (!customer || !customer.name || !customer.phone || !customer.address) {
-    return res.status(400).json({ error: 'Customer name, phone, and address are required.' });
+    if (!customer || !customer.name || !customer.phone || !customer.address) {
+      return res.status(400).json({ error: 'Customer name, phone, and address are required.' });
+    }
+    if (!Array.isArray(items) || !items.length) {
+      return res.status(400).json({ error: 'Order must contain at least one item.' });
+    }
+
+    const orderDoc = await Order.create({
+      customerContact: String(customerContact || '').trim().toLowerCase(),
+      customer: {
+        name: String(customer.name).trim(),
+        phone: String(customer.phone).trim(),
+        email: String(customer.email || '').trim(),
+        address: String(customer.address).trim()
+      },
+      paymentMethod: paymentMethod || 'COD',
+      items,
+      total: Number(total) || 0,
+      status: 'Pending'
+    });
+
+    const order = { ...orderDoc.toObject(), id: orderDoc._id.toString() };
+    const doc = await getStoreDoc();
+
+    sendOrderEmails(order, doc.settings?.storeName || 'TriNexo').catch(err => {
+      console.error('Email notification failed:', err.message);
+    });
+
+    res.status(201).json({ success: true, order });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
-  if (!Array.isArray(items) || !items.length) {
-    return res.status(400).json({ error: 'Order must contain at least one item.' });
-  }
-
-  const order = {
-    id: Date.now().toString(),
-    customerContact: String(customerContact || '').trim().toLowerCase(),
-    customer: {
-      name: String(customer.name).trim(),
-      phone: String(customer.phone).trim(),
-      email: String(customer.email || '').trim(),
-      address: String(customer.address).trim()
-    },
-    paymentMethod: paymentMethod || 'COD',
-    items,
-    total: Number(total) || 0,
-    status: 'Pending',
-    createdAt: new Date().toISOString()
-  };
-
-  db.orders.unshift(order);
-  writeDB(db);
-
-  sendOrderEmails(order, db.settings?.storeName || 'TriNexo').catch(err => {
-    console.error('Email notification failed:', err.message);
-  });
-
-  res.status(201).json({ success: true, order });
 });
 
 // --- ADMIN AUTH ---
-function verifyAdmin(req, res, next) {
-  const db = readDB();
-  const token = req.headers['x-admin-password'];
-  if (!token || token !== db.admin.password) {
-    return res.status(401).json({ error: 'Unauthorized: Invalid admin password' });
+async function verifyAdmin(req, res, next) {
+  try {
+    const doc = await getStoreDoc();
+    const token = req.headers['x-admin-password'];
+    if (!token || token !== doc.adminPassword) {
+      return res.status(401).json({ error: 'Unauthorized: Invalid admin password' });
+    }
+    next();
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
-  next();
 }
 
-app.post('/api/admin/login', (req, res) => {
-  const db = readDB();
-  if (req.body.password === db.admin.password) {
+app.post('/api/admin/login', async (req, res) => {
+  const doc = await getStoreDoc();
+  if (req.body.password === doc.adminPassword) {
     return res.json({ success: true });
   }
   res.status(401).json({ success: false, error: 'Wrong password' });
 });
 
-app.put('/api/admin/password', verifyAdmin, (req, res) => {
-  const db = readDB();
+app.put('/api/admin/password', verifyAdmin, async (req, res) => {
   if (!req.body.newPassword || req.body.newPassword.length < 4) {
     return res.status(400).json({ error: 'Password too short' });
   }
-  db.admin.password = req.body.newPassword;
-  writeDB(db);
+  const doc = await getStoreDoc();
+  doc.adminPassword = req.body.newPassword;
+  await doc.save();
   res.json({ success: true });
 });
 
 // --- ADMIN ORDERS API ---
-app.get('/api/admin/orders', verifyAdmin, (req, res) => {
-  const db = readDB();
-  res.json({ orders: db.orders || [] });
-});
-
-app.put('/api/admin/orders/:id', verifyAdmin, (req, res) => {
-  const db = readDB();
-  const idx = db.orders.findIndex(o => String(o.id) === String(req.params.id));
-  if (idx === -1) return res.status(404).json({ error: 'Order not found' });
-
-  const allowedStatuses = ['Pending', 'Confirmed', 'Shipped', 'Delivered', 'Cancelled'];
-  const newStatus = req.body.status;
-  if (newStatus && allowedStatuses.includes(newStatus)) {
-    db.orders[idx].status = newStatus;
+app.get('/api/admin/orders', verifyAdmin, async (req, res) => {
+  try {
+    const orders = await Order.find().sort({ createdAt: -1 }).lean();
+    res.json({ orders: orders.map(o => ({ ...o, id: o._id.toString() })) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
-  writeDB(db);
-  res.json({ success: true, order: db.orders[idx] });
 });
 
-// --- MEDIA UPLOAD API ---
+app.put('/api/admin/orders/:id', verifyAdmin, async (req, res) => {
+  try {
+    const allowedStatuses = ['Pending', 'Confirmed', 'Shipped', 'Delivered', 'Cancelled'];
+    const newStatus = req.body.status;
+    if (!newStatus || !allowedStatuses.includes(newStatus)) {
+      return res.status(400).json({ error: 'Invalid status' });
+    }
+    const order = await Order.findByIdAndUpdate(req.params.id, { status: newStatus }, { new: true });
+    if (!order) return res.status(404).json({ error: 'Order not found' });
+    res.json({ success: true, order: { ...order.toObject(), id: order._id.toString() } });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- CLOUDINARY MEDIA UPLOAD API ---
 function handleUpload(req, res) {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
-  res.json({
-    url: `/uploads/${req.file.filename}`,
-    type: req.file.mimetype.startsWith('video') ? 'video' : 'image'
-  });
+  const stream = cloudinary.uploader.upload_stream(
+    { folder: 'trinexo', resource_type: 'auto' },
+    (error, result) => {
+      if (error) return res.status(500).json({ error: error.message });
+      res.json({
+        url: result.secure_url,
+        fileUrl: result.secure_url,
+        type: req.file.mimetype.startsWith('video') ? 'video' : 'image'
+      });
+    }
+  );
+  stream.end(req.file.buffer);
 }
 
 app.post('/api/upload', verifyAdmin, upload.single('file'), handleUpload);
 app.post('/api/admin/upload', verifyAdmin, upload.single('file'), handleUpload);
 
 // --- SETTINGS, THEME, BRANDING & HERO ---
-app.put('/api/admin/settings', verifyAdmin, (req, res) => {
-  const db = readDB();
-  db.settings = { ...db.settings, ...req.body };
-  writeDB(db);
-  res.json(db.settings);
+app.put('/api/admin/settings', verifyAdmin, async (req, res) => {
+  const doc = await getStoreDoc();
+  doc.settings = { ...doc.settings, ...req.body };
+  doc.markModified('settings');
+  await doc.save();
+  res.json(doc.settings);
 });
 
-app.put('/api/admin/hero', verifyAdmin, (req, res) => {
-  const db = readDB();
-  db.hero = { ...db.hero, ...req.body };
-  writeDB(db);
-  res.json(db.hero);
+app.put('/api/admin/hero', verifyAdmin, async (req, res) => {
+  const doc = await getStoreDoc();
+  doc.hero = { ...doc.hero, ...req.body };
+  doc.markModified('hero');
+  await doc.save();
+  res.json(doc.hero);
 });
 
-app.put('/api/admin/pages', verifyAdmin, (req, res) => {
-  const db = readDB();
-  db.pages = { ...db.pages, ...req.body };
-  writeDB(db);
-  res.json(db.pages);
+app.put('/api/admin/pages', verifyAdmin, async (req, res) => {
+  const doc = await getStoreDoc();
+  doc.pages = { ...doc.pages, ...req.body };
+  doc.markModified('pages');
+  await doc.save();
+  res.json(doc.pages);
 });
 
-app.put('/api/admin/categories', verifyAdmin, (req, res) => {
-  const db = readDB();
+app.put('/api/admin/categories', verifyAdmin, async (req, res) => {
+  const doc = await getStoreDoc();
   if (Array.isArray(req.body.categories)) {
-    db.categories = req.body.categories;
-    writeDB(db);
+    doc.categories = req.body.categories;
+    await doc.save();
   }
-  res.json(db.categories);
+  res.json(doc.categories);
 });
 
 // --- PRODUCTS CRUD ---
-app.post('/api/admin/products', verifyAdmin, (req, res) => {
-  const db = readDB();
-  const product = {
-    id: Date.now().toString(),
-    title: req.body.title || 'Untitled Product',
-    description: req.body.description || '',
-    category: req.body.category || 'Uncategorized',
-    price: Number(req.body.price) || 0,
-    compareAtPrice: Number(req.body.compareAtPrice) || 0,
-    stock: Number(req.body.stock) || 0,
-    images: Array.isArray(req.body.images) ? req.body.images : [],
-    sizes: Array.isArray(req.body.sizes) ? req.body.sizes : [],
-    colors: Array.isArray(req.body.colors) ? req.body.colors : [],
-    active: req.body.active !== false,
-    createdAt: new Date().toISOString()
-  };
-  db.products.unshift(product);
-  writeDB(db);
-  res.json(product);
+app.post('/api/admin/products', verifyAdmin, async (req, res) => {
+  try {
+    const product = await Product.create({
+      title: req.body.title || 'Untitled Product',
+      description: req.body.description || '',
+      category: req.body.category || 'Uncategorized',
+      price: Number(req.body.price) || 0,
+      compareAtPrice: Number(req.body.compareAtPrice || req.body.comparePrice) || 0,
+      comparePrice: Number(req.body.comparePrice || req.body.compareAtPrice) || 0,
+      stock: Number(req.body.stock) || 0,
+      images: Array.isArray(req.body.images) ? req.body.images : [],
+      sizes: Array.isArray(req.body.sizes) ? req.body.sizes : [],
+      colors: Array.isArray(req.body.colors) ? req.body.colors : [],
+      active: req.body.active !== false
+    });
+    res.json({ ...product.toObject(), id: product._id.toString() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-app.put('/api/admin/products/:id', verifyAdmin, (req, res) => {
-  const db = readDB();
-  const idx = db.products.findIndex(p => p.id === req.params.id);
-  if (idx === -1) return res.status(404).json({ error: 'Product not found' });
-  db.products[idx] = { ...db.products[idx], ...req.body, id: req.params.id };
-  writeDB(db);
-  res.json(db.products[idx]);
+app.put('/api/admin/products/:id', verifyAdmin, async (req, res) => {
+  try {
+    const p = await Product.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    if (!p) return res.status(404).json({ error: 'Product not found' });
+    res.json({ ...p.toObject(), id: p._id.toString() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-app.delete('/api/admin/products/:id', verifyAdmin, (req, res) => {
-  const db = readDB();
-  db.products = db.products.filter(p => p.id !== req.params.id);
-  writeDB(db);
-  res.json({ success: true });
+app.delete('/api/admin/products/:id', verifyAdmin, async (req, res) => {
+  try {
+    await Product.findByIdAndDelete(req.params.id);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.listen(PORT, () => {
-  console.log(`TriNexo backend running on http://localhost:${PORT}`);
+  console.log(`TriNexo backend running on port ${PORT}`);
 });
