@@ -449,7 +449,18 @@ app.put('/api/admin/hero', verifyAdmin, async (req, res) => {
 
 app.put('/api/admin/pages', verifyAdmin, async (req, res) => {
   const doc = await getStoreDoc();
-  doc.pages = { ...doc.pages, ...req.body };
+  const body = req.body || {};
+  doc.pages = {
+    ...doc.pages,
+    ...body,
+    privacyPolicy: body.privacyPolicy || body.privacy || doc.pages.privacyPolicy || '',
+    privacy: body.privacy || body.privacyPolicy || doc.pages.privacy || '',
+    shippingPolicy: body.shippingPolicy || body.shipping || doc.pages.shippingPolicy || '',
+    shipping: body.shipping || body.shippingPolicy || doc.pages.shipping || '',
+    refundPolicy: body.refundPolicy || body.refund || doc.pages.refundPolicy || '',
+    refund: body.refund || body.refundPolicy || doc.pages.refund || '',
+    terms: body.terms || doc.pages.terms || ''
+  };
   doc.markModified('pages');
   await doc.save();
   res.json(doc.pages);
